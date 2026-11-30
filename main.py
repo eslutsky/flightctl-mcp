@@ -3,6 +3,7 @@ from typing import List, Dict, Any, Literal
 from mcp.server.fastmcp import FastMCP
 from resource_queries import FlightControlClient, Configuration, setup_logging
 from cli import FlightctlCLI
+from microshift import fleet_health
 
 # Initialize logging first (before any other components)
 setup_logging()
@@ -449,6 +450,39 @@ async def run_command_on_device(device_name: str, command: str) -> str:
     its last-known status.
     """
     return get_client().run_console_command(get_cli().cli_path, device_name, command)
+
+
+@mcp.tool()
+async def microshift_fleet_health(fleet: str = "", only_unhealthy: bool = False) -> Dict[str, Any]:
+    """
+    MicroShift health for every device, or one fleet, in one call. Use this first for any
+    question about whether MicroShift is healthy, running or down across the fleet.
+
+    Flight Control's own device status (status.summary.status) does NOT reflect MicroShift: a
+    device with MicroShift stopped still shows "Online". This tool reads the MicroShift fields
+    instead:
+    - state / microshift_health: from status.systemInfo.customInfo.microshift-health, which the
+      device's custom-info script fills from `microshift healthcheck` about every 60 s.
+      Values: "healthy"; "starting:<n>s,<ns>/<name>,..." (MicroShift up < 10 min, workloads not
+      ready yet); "degraded:<ns>/<name>,..." (workloads not ready); "down:service-<state>"
+      (microshift.service isn't active). ",greenboot-check-failed" is appended when greenboot's
+      MicroShift check failed on this boot. "no-data" means the device has no such script.
+    - microshift_service: systemd state of microshift.service as reported by the agent.
+    - microshift_version, greenboot_last_fallback, last_restore: other custom-info values.
+    - reporting / freshness: if the device isn't reporting (status.summary.status=Unknown), all
+      values are the last ones it sent before going silent; say so in the answer.
+
+    Args:
+        fleet (str): Only devices in this fleet (label fleet=<name>). Empty for all devices.
+        only_unhealthy (bool): Only devices whose MicroShift isn't healthy, plus devices that
+            aren't reporting. Filtered on the server with the label
+            custominfo.flightctl.io/microshift-health, which Flight Control copies from custom info.
+
+    Returns:
+        Dict with "query" (what was asked of the server), "counts" per state, "not_reporting"
+        (device names), and "devices" (problems first), each with its "sources" field paths.
+    """
+    return fleet_health(get_client(), fleet=fleet, only_unhealthy=only_unhealthy)
 
 
 if __name__ == "__main__":
