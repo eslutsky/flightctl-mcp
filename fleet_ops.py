@@ -110,12 +110,14 @@ def assign_device_to_fleet(client, device: str, fleet: str, apply: bool = False)
         )
     booted = ((d.get("status") or {}).get("os") or {}).get("image")
     target = _fleet_image(f)
+    current_fleet_obj = client.get_fleet(current_fleet) if current_fleet else None
     result = {
         "device": _alias(d),
         "name": d["metadata"]["name"],
         "current_fleet": current_fleet,
         "new_fleet": fleet,
         "booted_image": booted,
+        "current_fleet_image": _fleet_image(current_fleet_obj) if current_fleet_obj else None,
         "target_image": target,
         "os_change": bool(target and target != booted),
         "applied": False,

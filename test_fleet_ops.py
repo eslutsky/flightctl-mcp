@@ -138,6 +138,7 @@ class TestAssignDeviceToFleet:
         assert r["current_fleet"] == "lab"
         assert r["booted_image"] == f"{REG}:v2"
         assert r["target_image"] == f"{REG}:ms422"
+        assert r["current_fleet_image"] == f"{REG}:v2"
         assert r["os_change"] is True
         c.patch_resource.assert_not_called()
 

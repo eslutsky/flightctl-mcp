@@ -555,7 +555,8 @@ if fleet_ops.writes_enabled():
         device downloads it and reboots.
 
         Always call first with apply=false (the default) and show the user the preview (current and
-        new fleet, booted vs. target image, whether the OS changes). Call with apply=true only after
+        new fleet, the image each fleet targets, the booted image, whether the OS changes).
+        target_image is the NEW fleet's image; current_fleet_image is the old fleet's. Call with apply=true only after
         the user confirms.
 
         Args:
