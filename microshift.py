@@ -103,3 +103,84 @@ def fleet_health(client, fleet: str = "", only_unhealthy: bool = False) -> Dict[
         "not_reporting": [r["name"] for r in rows if not r["reporting"]],
         "devices": rows,
     }
+
+
+def _phase(status: Dict[str, Any], booted: Optional[str], target: Optional[str]) -> str:
+    updated = (status.get("updated") or {}).get("status")
+    for c in status.get("conditions") or []:
+        if c.get("type") == "Updating" and c.get("status") == "True":
+            if "update policy" in (c.get("message") or ""):
+                return "held-by-update-policy"
+            return "updating"
+    if updated == "Updating":
+        return "updating"
+    if updated == "OutOfDate":
+        return "out-of-date"
+    if target and booted and target != booted:
+        return "pending"
+    if updated == "UpToDate":
+        return "up-to-date"
+    return (updated or "unknown").lower()
+
+
+def device_upgrade_state(device: Dict[str, Any]) -> Dict[str, Any]:
+    meta = device.get("metadata", {})
+    labels = meta.get("labels") or {}
+    status = device.get("status") or {}
+    custom = (status.get("systemInfo") or {}).get("customInfo") or {}
+    booted = (status.get("os") or {}).get("image")
+    target = ((device.get("spec") or {}).get("os") or {}).get("image")
+    updating = next((c for c in status.get("conditions") or [] if c.get("type") == "Updating"), {})
+    summary = (status.get("summary") or {}).get("status")
+    reporting = summary not in (None, "Unknown")
+    return {
+        "device": labels.get("alias") or meta.get("name"),
+        "name": meta.get("name"),
+        "fleet": labels.get("fleet"),
+        "phase": _phase(status, booted, target),
+        "booted_image": booted,
+        "booted_digest": (status.get("os") or {}).get("imageDigest"),
+        "target_image": target,
+        "update_status": (status.get("updated") or {}).get("status"),
+        "update_info": (status.get("updated") or {}).get("info") or None,
+        "update_reason": updating.get("reason") if updating.get("status") == "True" else None,
+        "config_version": {
+            "desired": (meta.get("annotations") or {}).get("device-controller/renderedVersion"),
+            "applied": (status.get("config") or {}).get("renderedVersion"),
+        },
+        "os_staged": custom.get("os-staged"),
+        "microshift_version": custom.get("microshift-version"),
+        "microshift_health": custom.get(HEALTH_KEY),
+        "greenboot_last_fallback": custom.get("greenboot-last-fallback"),
+        "last_restore": custom.get("microshift-last-restore"),
+        "device_status": summary,
+        "reporting": reporting,
+        "freshness": (
+            "live" if reporting
+            else "last known value: the device isn't reporting (status.summary.status=Unknown)"
+        ),
+        "sources": {
+            "booted_image": "status.os.image",
+            "target_image": "spec.os.image (rendered from the fleet template)",
+            "phase": "status.updated.status + status.conditions[type=Updating]",
+            "os_staged / microshift_*": "status.systemInfo.customInfo",
+        },
+    }
+
+
+_PHASE_ORDER = {"updating": 0, "pending": 1, "out-of-date": 2, "held-by-update-policy": 3, "up-to-date": 9}
+
+
+def upgrade_state(client, fleet: str = "") -> Dict[str, Any]:
+    devices = client.query_devices(label_selector=f"fleet={fleet}" if fleet else "", field_selector="")
+    rows = [device_upgrade_state(d) for d in devices]
+    rows.sort(key=lambda r: (_PHASE_ORDER.get(r["phase"], 5), r["device"] or ""))
+    fleets = {}
+    for f in client.query_fleets():
+        name = f["metadata"]["name"]
+        if not fleet or name == fleet:
+            fleets[name] = (((f.get("spec") or {}).get("template") or {}).get("spec") or {}).get("os", {}).get("image")
+    counts: Dict[str, int] = {}
+    for r in rows:
+        counts[r["phase"]] = counts.get(r["phase"], 0) + 1
+    return {"fleets": fleets, "counts": counts, "devices": rows}

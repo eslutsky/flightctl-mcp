@@ -3,7 +3,8 @@ from typing import List, Dict, Any, Literal
 from mcp.server.fastmcp import FastMCP
 from resource_queries import FlightControlClient, Configuration, setup_logging
 from cli import FlightctlCLI
-from microshift import fleet_health
+from microshift import fleet_health, upgrade_state
+import fleet_ops
 
 # Initialize logging first (before any other components)
 setup_logging()
@@ -484,6 +485,85 @@ async def microshift_fleet_health(fleet: str = "", only_unhealthy: bool = False)
     """
     return fleet_health(get_client(), fleet=fleet, only_unhealthy=only_unhealthy)
 
+
+
+@mcp.tool()
+async def microshift_upgrade_state(fleet: str = "") -> Dict[str, Any]:
+    """
+    OS image upgrade state for every device, or one fleet: the image each device has booted vs. the
+    image its fleet targets, and where the update stands. Use it to follow an upgrade or a
+    rollback after changing a fleet's image.
+
+    Per device: "phase" is one of
+    - "up-to-date": booted image == target image
+    - "updating": the agent is downloading, staging or rebooting into the target
+    - "held-by-update-policy": the fleet's updatePolicy window isn't open yet
+    - "out-of-date": the device isn't on the target and isn't updating; usually a failed update
+      that greenboot rolled back (see greenboot_last_fallback for when, from which image, and why)
+    - "pending": the target changed but the agent hasn't reported progress yet
+    Also: booted_image/booted_digest, target_image, update_info (agent message), config_version
+    (desired vs. applied rendered version), os_staged (an image downloaded but not applied),
+    microshift_version and microshift_health (custom-info scripts), last_restore.
+    If "reporting" is false, the values are the last ones the device sent; say so.
+
+    MicroShift supports upgrades only: going back to an older MicroShift minor version after its
+    data was migrated isn't supported, so a "downgrade" means greenboot's automatic rollback
+    (which restores MicroShift's pre-upgrade backup) or changing images that carry the same
+    MicroShift version.
+
+    Args:
+        fleet (str): Only devices in this fleet. Empty for all devices.
+
+    Returns:
+        Dict with "fleets" (name -> target image), "counts" per phase, and "devices" (in-progress
+        and problem devices first).
+    """
+    return upgrade_state(get_client(), fleet=fleet)
+
+
+if fleet_ops.writes_enabled():
+
+    @mcp.tool()
+    async def set_fleet_os_image(fleet: str, image: str, apply: bool = False) -> Dict[str, Any]:
+        """
+        CHANGES THE FLEET. Sets the OS image a fleet targets, which upgrades (or moves back) every device
+        in it: each device downloads the image, reboots into it, and greenboot rolls it back
+        automatically if the new image's health checks (including MicroShift's) fail.
+
+        Always call first with apply=false (the default) and show the user the preview: current and
+        new image, the devices affected, and any updatePolicy that delays it. Call with apply=true only
+        after the user confirms. The fleet's other settings (config, systemd, policy) are kept.
+        The change is rejected if the fleet's image changed since the preview.
+
+        MicroShift can't go back to an older minor version once its data was upgraded; pointing a
+        fleet at such an image makes MicroShift fail its health check and greenboot roll the
+        device back to the newer image.
+
+        Args:
+            fleet (str): Fleet name, e.g. "canary".
+            image (str): Full image reference, e.g. "registry.lab.local:5000/microshift-fc:v2".
+                Must be in the fleet's current registry (or an allowed prefix set on the server).
+            apply (bool): false = preview only; true = make the change.
+        """
+        return fleet_ops.set_fleet_os_image(get_client(), fleet, image, apply=apply)
+
+    @mcp.tool()
+    async def assign_device_to_fleet(device: str, fleet: str, apply: bool = False) -> Dict[str, Any]:
+        """
+        CHANGES THE DEVICE. Moves a device to another fleet by changing its "fleet" label, e.g. to
+        upgrade one canary device before the rest. If the new fleet targets a different OS image, the
+        device downloads it and reboots.
+
+        Always call first with apply=false (the default) and show the user the preview (current and
+        new fleet, booted vs. target image, whether the OS changes). Call with apply=true only after
+        the user confirms.
+
+        Args:
+            device (str): Device alias (e.g. "ushift-3") or generated name.
+            fleet (str): Target fleet name; it must select devices by the label fleet=<name>.
+            apply (bool): false = preview only; true = make the change.
+        """
+        return fleet_ops.assign_device_to_fleet(get_client(), device, fleet, apply=apply)
 
 if __name__ == "__main__":
     # Get transport configuration from environment variables

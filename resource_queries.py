@@ -406,6 +406,64 @@ class FlightControlClient:
         except ValueError as e:
             raise APIError(f"Invalid JSON for device {name}: {e}")
 
+    def get_fleet(self, name: str) -> Optional[Dict[str, Any]]:
+        """Fetch one fleet by name. Returns None if it doesn't exist."""
+        url = f"{self.config.api_base_url}/api/v1/fleets/{quote(name, safe='')}"
+        headers = {"Authorization": f"Bearer {self._get_access_token()}"}
+        params = {"org_id": self.config.organization} if self.config.organization else {}
+        try:
+            resp = requests.get(url, headers=headers, params=params, verify=self.config.get_ssl_verify(), timeout=30)
+        except requests.exceptions.RequestException as e:
+            raise APIError(f"Network error fetching fleet {name}: {e}")
+        if resp.status_code == 404:
+            return None
+        if resp.status_code == 401:
+            raise AuthenticationError(f"Authentication failed fetching fleet {name}")
+        try:
+            resp.raise_for_status()
+            return resp.json()
+        except requests.exceptions.HTTPError:
+            raise APIError(f"Failed to fetch fleet {name}: HTTP {resp.status_code}", resp.status_code, resp.text)
+        except ValueError as e:
+            raise APIError(f"Invalid JSON for fleet {name}: {e}")
+
+    PATCHABLE = ("fleets", "devices")
+
+    def patch_resource(self, kind: str, name: str, ops: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Apply a JSON patch (RFC 6902) to a fleet or device. Callers put a "test" op first, so a
+        resource that changed since it was read is rejected instead of overwritten."""
+        if kind not in self.PATCHABLE:
+            raise ValueError(f"patch_resource supports {self.PATCHABLE}, not {kind}")
+        url = f"{self.config.api_base_url}/api/v1/{kind}/{quote(name, safe='')}"
+        headers = {
+            "Authorization": f"Bearer {self._get_access_token()}",
+            "Content-Type": "application/json-patch+json",
+        }
+        params = {"org_id": self.config.organization} if self.config.organization else {}
+        self.logger.info("PATCH %s/%s: %s", kind, name, json.dumps(ops))
+        try:
+            resp = requests.patch(
+                url, headers=headers, params=params, data=json.dumps(ops), verify=self.config.get_ssl_verify(), timeout=30
+            )
+        except requests.exceptions.RequestException as e:
+            raise APIError(f"Network error patching {kind}/{name}: {e}")
+        if resp.status_code == 401:
+            raise AuthenticationError(f"Authentication failed patching {kind}/{name}")
+        if resp.status_code == 400 and "test failed" in (resp.text or ""):
+            raise APIError(
+                f"{kind}/{name} changed since it was read; nothing was changed. Read it again and retry.",
+                resp.status_code,
+                resp.text,
+            )
+        try:
+            resp.raise_for_status()
+            return resp.json()
+        except requests.exceptions.HTTPError:
+            raise APIError(f"Failed to patch {kind}/{name}: HTTP {resp.status_code}: {resp.text[:300]}",
+                           resp.status_code, resp.text)
+        except ValueError as e:
+            raise APIError(f"Invalid JSON patching {kind}/{name}: {e}")
+
     def resolve_device(self, name_or_alias: str) -> Dict[str, Any]:
         """Find a device by its `alias` label (e.g. ushift-1) or by its generated name."""
         if name_or_alias.strip() in ("", ".", ".."):
