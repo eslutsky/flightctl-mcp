@@ -277,3 +277,83 @@ def test_writes_enabled_flag(monkeypatch):
     assert fleet_ops.writes_enabled() is False
     monkeypatch.setenv("FLIGHTCTL_MCP_ENABLE_WRITES", "1")
     assert fleet_ops.writes_enabled() is True
+
+
+def rollout_fleet(name, image, version, active=None, report=None):
+    f = fleet(name, image, version)
+    f["spec"]["rolloutPolicy"] = {
+        "deviceSelection": {"strategy": "BatchSequence", "sequence": [{"limit": 1}, {"limit": 1}, {"limit": 1}]},
+        "successThreshold": "100%",
+        "defaultUpdateTimeout": "30m",
+    }
+    f["metadata"]["annotations"]["fleet-controller/rolloutApprovalMethod"] = "automatic"
+    if report:
+        f["metadata"]["annotations"]["fleet-controller/lastBatchCompletionReport"] = report
+    f["status"] = {"conditions": []}
+    if active:
+        f["status"]["conditions"].append(
+            {"type": "RolloutInProgress", "status": "True", "reason": "Active", "message": active}
+        )
+    return f
+
+
+def at_template(d, version, selected=False):
+    d["metadata"]["annotations"]["fleet-controller/templateVersion"] = version
+    if selected:
+        d["metadata"]["annotations"]["fleet-controller/selectedForRollout"] = ""
+    return d
+
+
+class TestRollout:
+    OLD, NEW = "registry.lab.local:5000/microshift:v4.22", "registry.lab.local:5000/microshift:v5.0"
+
+    def state(self):
+        f = rollout_fleet("lab", self.NEW, "v8", active="Rolling out batch 2")
+        done = at_template(device("d1", "ushift-1", "lab", self.NEW), "v8", selected=True)
+        busy = at_template(
+            device("d2", "ushift-2", "lab", self.OLD, desired=self.NEW, updated="Updating",
+                   updating=("Preparing", "0/1 images complete")), "v8", selected=True)
+        wait = at_template(
+            device("d3", "ushift-3", "lab", self.OLD, updated="OutOfDate"), "v7")
+        wait["status"]["updated"]["info"] = "Device has not yet been scheduled for update to the fleet's latest spec."
+        return upgrade_state(client_with([f], [done, busy, wait]))
+
+    def test_unreached_device_is_waiting_for_rollout(self):
+        rows = {r["device"]: r for r in self.state()["devices"]}
+        w = rows["ushift-3"]
+        assert w["phase"] == "waiting-for-rollout"
+        assert w["next_image"] == self.NEW and w["target_image"] == self.OLD
+        assert w["selected_for_rollout"] is False
+        assert rows["ushift-2"]["phase"] == "updating" and rows["ushift-2"]["selected_for_rollout"] is True
+        assert rows["ushift-1"]["phase"] == "up-to-date"
+
+    def test_rollout_summary(self):
+        r = self.state()
+        ro = r["rollouts"]["lab"]
+        assert ro["in_progress"] is True and ro["status"] == "Rolling out batch 2"
+        assert ro["devices_on_new_template"] == "1/3"
+        assert "1, 1, 1" in ro["policy"] and "100%" in ro["policy"]
+        assert r["fleets"]["lab"] == self.NEW
+        assert [d["device"] for d in r["devices"]] == ["ushift-2", "ushift-3", "ushift-1"]
+
+    def test_batch_report_is_parsed(self):
+        f = rollout_fleet("lab", self.NEW, "v8", report='{"batchName": "batch 1", "successPercentage": 100}')
+        ro = upgrade_state(client_with([f], []))["rollouts"]["lab"]
+        assert ro["last_batch_report"]["successPercentage"] == 100
+        assert ro["in_progress"] is False and ro["status"] == "no rollout in progress"
+
+    def test_fleet_without_policy_has_no_rollout(self):
+        d = at_template(device("d1", "ushift-1", "lab", self.OLD), "v6")
+        r = upgrade_state(client_with([fleet("lab", self.NEW, "v7")], [d]))
+        assert r["rollouts"] == {}
+        assert r["devices"][0]["phase"] == "up-to-date"  # no policy: template lag is not reinterpreted
+        assert "selected_for_rollout" not in r["devices"][0]
+
+
+def test_set_image_preview_describes_rollout():
+    f = rollout_fleet("lab", TestRollout.OLD, "v7")
+    r = set_fleet_os_image(client_with([f], []), "lab", TestRollout.NEW)
+    assert "batches of 1, 1, 1" in r["rollout"] and "batches of 1, 1, 1" in r["message"]
+    assert not r["applied"]
+    r = set_fleet_os_image(client_with([fleet("lab", TestRollout.OLD)], []), "lab", TestRollout.NEW)
+    assert "at once" in r["rollout"]

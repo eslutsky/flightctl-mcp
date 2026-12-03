@@ -501,6 +501,8 @@ async def microshift_upgrade_state(fleet: str = "") -> Dict[str, Any]:
     - "out-of-date": the device isn't on the target and isn't updating; usually a failed update
       that greenboot rolled back (see greenboot_last_fallback for when, from which image, and why)
     - "pending": the target changed but the agent hasn't reported progress yet
+    - "waiting-for-rollout": the fleet rolls out in batches and hasn't reached this device yet; it
+      still runs its old image (target_image) and gets next_image when its batch starts
     Also: booted_image/booted_digest, target_image, update_info (agent message), config_version
     (desired vs. applied rendered version), os_staged (an image downloaded but not applied),
     microshift_version and microshift_health (custom-info scripts), last_restore.
@@ -515,8 +517,11 @@ async def microshift_upgrade_state(fleet: str = "") -> Dict[str, Any]:
         fleet (str): Only devices in this fleet. Empty for all devices.
 
     Returns:
-        Dict with "fleets" (name -> target image), "counts" per phase, and "devices" (in-progress
-        and problem devices first).
+        Dict with "fleets" (name -> target image), "rollouts" (fleets with a rolloutPolicy: the
+        policy in words, whether a rollout is in progress and which batch, devices on the new
+        template, the last batch report), "counts" per phase, and "devices" (in-progress and
+        problem devices first). A device moves on only after the previous batch succeeded, so
+        when following a rollout, report it device by device.
     """
     return upgrade_state(get_client(), fleet=fleet)
 

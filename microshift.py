@@ -9,6 +9,7 @@ Flight Control's own device status (status.summary) doesn't change when MicroShi
 only covers system resources and applications deployed through Flight Control.
 """
 
+import json
 from typing import Any, Dict, List, Optional
 
 HEALTH_KEY = "microshift-health"
@@ -183,19 +184,86 @@ def device_upgrade_state(device: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-_PHASE_ORDER = {"updating": 0, "pending": 1, "out-of-date": 2, "held-by-update-policy": 3, "up-to-date": 9}
+_PHASE_ORDER = {
+    "updating": 0, "pending": 1, "waiting-for-rollout": 2, "out-of-date": 3, "held-by-update-policy": 4,
+    "up-to-date": 9,
+}
+TEMPLATE_VERSION = "fleet-controller/templateVersion"
+
+
+def _fleet_image(f: Dict[str, Any]) -> Optional[str]:
+    return (((f.get("spec") or {}).get("template") or {}).get("spec") or {}).get("os", {}).get("image")
+
+
+def _rollout(f: Dict[str, Any], members: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Summary of a fleet's rolloutPolicy and of the rollout in progress, if the fleet has a policy."""
+    policy = (f.get("spec") or {}).get("rolloutPolicy")
+    if not policy:
+        return None
+    ann = (f.get("metadata") or {}).get("annotations") or {}
+    seq = (policy.get("deviceSelection") or {}).get("sequence") or []
+    sizes = ", ".join(str(b.get("limit", "all matching")) for b in seq) or "all devices at once"
+    threshold = policy.get("successThreshold") or "100%"
+    active = next(
+        (c for c in (f.get("status") or {}).get("conditions") or [] if c.get("type") == "RolloutInProgress"), {}
+    )
+    version = ann.get(TEMPLATE_VERSION)
+    done = [m for m in members if m["template_version"]["device"] == version and m["phase"] == "up-to-date"]
+    report = ann.get("fleet-controller/lastBatchCompletionReport")
+    try:
+        report = json.loads(report) if report else None
+    except ValueError:
+        pass
+    return {
+        "policy": (
+            f"Batches of {sizes} device(s), in order. A batch starts only after {threshold} of the previous "
+            f"batch updated successfully; otherwise the rollout stops. "
+            f"Update timeout per device: {policy.get('defaultUpdateTimeout') or 'default'}."
+        ),
+        "in_progress": active.get("status") == "True",
+        "status": active.get("message") or active.get("reason") or "no rollout in progress",
+        "approval": ann.get("fleet-controller/rolloutApprovalMethod"),
+        "devices_on_new_template": f"{len(done)}/{len(members)}",
+        "last_batch_report": report,
+        "sources": {
+            "status": "status.conditions[type=RolloutInProgress]",
+            "approval": "metadata.annotations fleet-controller/rolloutApprovalMethod",
+        },
+    }
 
 
 def upgrade_state(client, fleet: str = "") -> Dict[str, Any]:
     devices = client.query_devices(label_selector=f"fleet={fleet}" if fleet else "", field_selector="")
-    rows = [device_upgrade_state(d) for d in devices]
+    fleet_objs = {f["metadata"]["name"]: f for f in client.query_fleets() if not fleet or f["metadata"]["name"] == fleet}
+    rows = []
+    for d in devices:
+        r = device_upgrade_state(d)
+        f = fleet_objs.get(r["fleet"]) or {}
+        fleet_version = ((f.get("metadata") or {}).get("annotations") or {}).get(TEMPLATE_VERSION)
+        dev_ann = d.get("metadata", {}).get("annotations") or {}
+        r["template_version"] = {"device": dev_ann.get(TEMPLATE_VERSION), "fleet": fleet_version}
+        if (f.get("spec") or {}).get("rolloutPolicy"):
+            r["selected_for_rollout"] = "fleet-controller/selectedForRollout" in dev_ann
+            # A device the rollout hasn't reached yet still has the old template, so it looks up to date.
+            if (
+                fleet_version and r["template_version"]["device"] != fleet_version
+                and r["phase"] in ("up-to-date", "out-of-date", "pending")
+            ):
+                r["phase"] = "waiting-for-rollout"
+                r["next_image"] = _fleet_image(f)
+                r["note"] = (
+                    "Not selected by the fleet's rollout yet; it keeps its current image until its batch starts, "
+                    "then updates to next_image."
+                )
+        rows.append(r)
     rows.sort(key=lambda r: (_PHASE_ORDER.get(r["phase"], 5), r["device"] or ""))
-    fleets = {}
-    for f in client.query_fleets():
-        name = f["metadata"]["name"]
-        if not fleet or name == fleet:
-            fleets[name] = (((f.get("spec") or {}).get("template") or {}).get("spec") or {}).get("os", {}).get("image")
+    fleets = {name: _fleet_image(f) for name, f in fleet_objs.items()}
+    rollouts = {}
+    for name, f in fleet_objs.items():
+        ro = _rollout(f, [r for r in rows if r["fleet"] == name])
+        if ro:
+            rollouts[name] = ro
     counts: Dict[str, int] = {}
     for r in rows:
         counts[r["phase"]] = counts.get(r["phase"], 0) + 1
-    return {"fleets": fleets, "counts": counts, "devices": rows}
+    return {"fleets": fleets, "rollouts": rollouts, "counts": counts, "devices": rows}

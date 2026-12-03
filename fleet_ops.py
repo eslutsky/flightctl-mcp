@@ -70,12 +70,19 @@ def set_fleet_os_image(client, fleet: str, image: str, apply: bool = False) -> D
         warnings.append(
             f"This fleet has an updatePolicy ({policy}); devices download and apply only in its windows."
         )
+    rollout = (f.get("spec") or {}).get("rolloutPolicy")
+    seq = ((rollout or {}).get("deviceSelection") or {}).get("sequence") or []
     result = {
         "fleet": fleet,
         "current_image": current,
         "new_image": image,
         "devices": devices,
         "warnings": warnings,
+        "rollout": (
+            f"In batches of {', '.join(str(b.get('limit', 'all matching')) for b in seq)} device(s); each batch "
+            f"starts only after {rollout.get('successThreshold') or '100%'} of the previous one updated successfully."
+            if rollout else "All devices at once (the fleet has no rolloutPolicy)."
+        ),
         "applied": False,
     }
     if image == current:
@@ -83,7 +90,8 @@ def set_fleet_os_image(client, fleet: str, image: str, apply: bool = False) -> D
         return result
     if not apply:
         result["message"] = (
-            f"Preview only. Applying moves {len(devices)} device(s) to {image}: each downloads it, reboots into it, "
+            f"Preview only. Applying moves {len(devices)} device(s) to {image} ({result['rollout']}): "
+            "each downloads it, reboots into it, "
             "and greenboot rolls the device back if the new image's health checks fail. Call again with apply=true."
         )
         return result
