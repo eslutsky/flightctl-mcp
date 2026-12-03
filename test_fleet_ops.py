@@ -203,6 +203,12 @@ class TestUpgradeState:
         assert d["os_staged"] == "downloaded:microshift-fc:v3"
         assert d["config_version"] == {"desired": "10", "applied": "9"}
 
+    def test_held_while_message_shows_download_progress(self):
+        d = device("tpv9", "ushift-2", "staged", f"{REG}:v2", desired=f"{REG}:v3", updated="Updating",
+                   custom={"os-staged": "downloaded:microshift-fc:v3"}, updating=("ApplyingUpdate", "Downloading 1/1"))
+        d["spec"]["updatePolicy"] = {"updateSchedule": {"at": "0 0 1 1 *"}}
+        assert upgrade_state(client_with([fleet("staged", f"{REG}:v3")], [d]))["devices"][0]["phase"] == "held-by-update-policy"
+
     def test_rolled_back(self):
         rb = device("eh5t", "ushift-3", "canary", f"{REG}:v1", desired=f"{REG}:v2-broken", updated="OutOfDate",
                     updating=None, custom={"greenboot-last-fallback": "2026-11-30T11:33:56Z from:microshift-fc:v2-broken"})

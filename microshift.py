@@ -105,8 +105,10 @@ def fleet_health(client, fleet: str = "", only_unhealthy: bool = False) -> Dict[
     }
 
 
-def _phase(status: Dict[str, Any], booted: Optional[str], target: Optional[str]) -> str:
+def _phase(status: Dict[str, Any], booted: Optional[str], target: Optional[str], held: bool = False) -> str:
     updated = (status.get("updated") or {}).get("status")
+    if held and updated == "Updating":
+        return "held-by-update-policy"
     for c in status.get("conditions") or []:
         if c.get("type") == "Updating" and c.get("status") == "True":
             if "update policy" in (c.get("message") or ""):
@@ -142,7 +144,15 @@ def device_upgrade_state(device: Dict[str, Any]) -> Dict[str, Any]:
         "device": labels.get("alias") or meta.get("name"),
         "name": meta.get("name"),
         "fleet": labels.get("fleet"),
-        "phase": _phase(status, booted, target),
+        # The agent's message alternates (download progress in the download window, "update policy"
+        # otherwise); an update schedule plus an already-downloaded target means it's waiting.
+        "phase": _phase(
+            status,
+            booted,
+            target,
+            held=bool(((device.get("spec") or {}).get("updatePolicy") or {}).get("updateSchedule"))
+            and (custom.get("os-staged") or "").startswith("downloaded:"),
+        ),
         "booted_image": booted,
         "booted_digest": (status.get("os") or {}).get("imageDigest"),
         "target_image": target,
