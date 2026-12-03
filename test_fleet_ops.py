@@ -205,10 +205,16 @@ class TestUpgradeState:
 
     def test_rolled_back(self):
         rb = device("eh5t", "ushift-3", "canary", f"{REG}:v1", desired=f"{REG}:v2-broken", updated="OutOfDate",
-                    custom={"greenboot-last-fallback": "2026-11-30T11:33:56Z from:microshift-fc:v2-broken"})
+                    updating=None, custom={"greenboot-last-fallback": "2026-11-30T11:33:56Z from:microshift-fc:v2-broken"})
+        rb["status"]["updated"]["info"] = "Device could not be updated to the fleet's latest device spec: Failed"
         d = upgrade_state(client_with([fleet("canary", f"{REG}:v2-broken")], [rb]))["devices"][0]
         assert d["phase"] == "out-of-date"
         assert d["greenboot_last_fallback"].startswith("2026-11-30")
+
+    def test_just_changed_target_is_pending(self):
+        d = device("eh5t", "ushift-3", "canary", f"{REG}:v2", desired=f"{REG}:ms422", updated="OutOfDate")
+        d["status"]["updated"]["info"] = "Device has not yet been scheduled for update to the fleet's latest spec."
+        assert upgrade_state(client_with([fleet("canary", f"{REG}:ms422")], [d]))["devices"][0]["phase"] == "pending"
 
     def test_offline_device_says_last_known(self):
         off = device("eh5t", "ushift-3", "canary", f"{REG}:v2", summary="Unknown")

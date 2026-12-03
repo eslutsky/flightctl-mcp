@@ -115,6 +115,11 @@ def _phase(status: Dict[str, Any], booted: Optional[str], target: Optional[str])
     if updated == "Updating":
         return "updating"
     if updated == "OutOfDate":
+        info = (status.get("updated") or {}).get("info") or ""
+        # Right after the target changes, the agent hasn't picked it up yet ("... has not yet been
+        # scheduled for update"); a failed or rolled-back update says "could not be updated ... Failed".
+        if target and booted and target != booted and "could not be updated" not in info and "Failed" not in info:
+            return "pending"
         return "out-of-date"
     if target and booted and target != booted:
         return "pending"
