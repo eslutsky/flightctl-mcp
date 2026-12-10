@@ -393,7 +393,9 @@ Issues and pull requests are welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.
 
 ---
 
-## Flight Control 1.4 compatibility (fork `eslutsky/flightctl-mcp`, branch `fc-1.4-compat`)
+## Flight Control 1.4 compatibility (fork `eslutsky/flightctl-mcp`, branch `microshift-tools`)
+
+Full summary of the fork, including the MicroShift and fleet tools: [README-microshift-tools.md](README-microshift-tools.md).
 
 - Reads the `client.yaml` that `flightctl login` 1.4 writes: `service.certificate-authority-data`,
   `organization`, and the embedded `AuthProvider` (`issuer`, `clientId`, `ca-file`).
